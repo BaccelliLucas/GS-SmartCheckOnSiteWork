@@ -38,11 +38,13 @@ export type EmployeeDashboardRow = {
   targetPercentage: number | null
   targetDays: number | null
   withinTarget: boolean | null
-  // Um caractere por dia do mês: o = escritório, t = viagem bTravel em dia útil (conta como presença, com ou sem entrada no escritório),
+  // Um caractere por dia do mês: o = escritório, t = viagem (viagens aéreas e/ou Expenses - bTravel) em dia útil (conta como presença, com ou sem entrada no escritório),
   // e = serviço externo em dia útil sem entrada nem viagem (conta como presença), h = casa, a = ausência (IT2001),
   // f = feriado, w = fim de semana; A/F/W = ausência/feriado/fim de semana em que a pessoa estava viajando (não conta presença);
   // B = ausência (IT2001) em dia com entrada no escritório (sai dos dias úteis, mas a entrada conta presença)
   calendar: string
+  // Um caractere por dia do mês com a origem da viagem: a = viagens aéreas, x = Expenses - bTravel, b = ambos, - = sem viagem
+  travelSources: string
 }
 
 // Áreas de recursos humanos ignoradas em todo o sistema, mesmo que venham nas planilhas
@@ -146,13 +148,13 @@ function numericEdv(value: string) {
   return value.trim().replace(/^0+(?=\d)/, '')
 }
 
-// Dias em viagem por EDV, a partir de todos os arquivos do bTravel importados (uma viagem pode atravessar meses).
+// Dias em viagem por EDV, a partir de todos os arquivos de viagens aéreas importados (uma viagem pode atravessar meses).
 // Cada reserva (PNR) vai da primeira à última "Arrive Date"; reservas de um trecho só (só ida ou só volta) são
 // pareadas em ordem de data com a próxima do mesmo EDV.
 function travelDaysByEdv(firstDay: string, lastDay: string) {
   const files = database.prepare("SELECT headers, rows FROM raw_source_files WHERE source = 'btravel'").all() as unknown as { headers: string; rows: string }[]
   const ranges = new Map<string, [string, string][]>()
-  // Arquivos do bTravel por intervalo (inclusive o anual): viagens já montadas, do embarque ao retorno
+  // Arquivos de viagens aéreas por intervalo (inclusive o anual): viagens já montadas, do embarque ao retorno
   for (const trip of database.prepare('SELECT edv, start_date, end_date FROM btravel_trips WHERE period = ? AND start_date <= ? AND end_date >= ?').all(firstDay.slice(0, 7), lastDay, firstDay) as unknown as { edv: string; start_date: string; end_date: string }[]) {
     ranges.set(trip.edv, [...(ranges.get(trip.edv) ?? []), [trip.start_date, trip.end_date]])
   }
@@ -194,6 +196,28 @@ function travelDaysByEdv(firstDay: string, lastDay: string) {
         if (!days.has(edv)) days.set(edv, new Set())
         days.get(edv)!.add(new Date(timestamp).toISOString().slice(0, 10))
       }
+    }
+  }
+  return days
+}
+
+// Dias em viagem por EDV segundo o Expenses - bTravel vinculado ao mês exibido (uma despesa que atravessa meses tem
+// vínculo com cada um). O arquivo traz o Global ID, ligado ao EDV pelo "Nº Global" do IT007 (qualquer mês importado,
+// pois o Global ID não muda)
+function expenseDaysByEdv(firstDay: string, lastDay: string) {
+  const days = new Map<string, Set<string>>()
+  const trips = database.prepare(`
+    SELECT DISTINCT employee.edv, trip.start_date, trip.end_date
+    FROM expense_trips trip
+    JOIN (SELECT DISTINCT global_id, edv FROM employee_snapshots WHERE global_id IS NOT NULL AND global_id <> '') employee ON employee.global_id = trip.global_id
+    WHERE trip.period = ? AND trip.start_date <= ? AND trip.end_date >= ?
+  `).all(firstDay.slice(0, 7), lastDay, firstDay) as unknown as { edv: string; start_date: string; end_date: string }[]
+  for (const trip of trips) {
+    const consideredStart = trip.start_date > firstDay ? trip.start_date : firstDay
+    const consideredEnd = trip.end_date < lastDay ? trip.end_date : lastDay
+    for (let timestamp = Date.parse(`${consideredStart}T00:00:00Z`); timestamp <= Date.parse(`${consideredEnd}T00:00:00Z`); timestamp += 86_400_000) {
+      if (!days.has(trip.edv)) days.set(trip.edv, new Set())
+      days.get(trip.edv)!.add(new Date(timestamp).toISOString().slice(0, 10))
     }
   }
   return days
@@ -319,13 +343,17 @@ export function computeMonthPresence(year: number, month: number, sourceImports:
     absenceDaysByEmployee.set(absence.edv, employeeAbsences)
   }
 
-  const travelDays = travelDaysByEdv(firstDayOfMonth, lastDayOfMonth)
+  const airTravelDays = travelDaysByEdv(firstDayOfMonth, lastDayOfMonth)
+  const expenseDays = expenseDaysByEdv(firstDayOfMonth, lastDayOfMonth)
   const externalDays = externalDaysByEdv(firstDayOfMonth, lastDayOfMonth)
   const targetBySubgroup = new Map(targets.map(target => [target.subgroup.toUpperCase(), target.percentage]))
   const targetDaysByContract = new Map(contractTargets.map(target => [target.contractType, target.minimumDays]))
   const monthDates = Array.from({ length: Number(lastDayOfMonth.slice(8, 10)) }, (_, index) => `${monthPrefix}-${String(index + 1).padStart(2, '0')}`)
   const dashboardEmployees: EmployeeDashboardRow[] = employees.map(employee => {
-    const employeeTravel = travelDays.get(employee.edv)
+    // Viagens aéreas e Expenses - bTravel são unificadas: o dia é de viagem se aparecer em qualquer um dos dois
+    const employeeAirTravel = airTravelDays.get(employee.edv)
+    const employeeExpenses = expenseDays.get(employee.edv)
+    const employeeTravel = employeeAirTravel || employeeExpenses ? new Set([...(employeeAirTravel ?? []), ...(employeeExpenses ?? [])]) : undefined
     const employeeHolidays = holidaysByEmployee.get(employee.edv) ?? noHolidays
     const employeeAbsences = absenceDaysByEmployee.get(employee.edv)
     const employeeAccess = accessDaysByEmployee.get(employee.edv)
@@ -375,11 +403,16 @@ export function computeMonthPresence(year: number, month: number, sourceImports:
         if (!isWeekday(date)) return traveling ? 'W' : 'w'
         if (employeeHolidays.has(date)) return traveling ? 'F' : 'f'
         if (employeeAbsences?.has(date)) return employeeAccess?.has(date) ? 'B' : traveling ? 'A' : employeeExternal?.has(date) ? 'E' : 'a'
-        // Dia com entrada no escritório e viagem no bTravel aparece como viagem (conta uma presença só)
+        // Dia com entrada no escritório e viagem aparece como viagem (conta uma presença só)
         if (employeeAccess?.has(date)) return traveling ? 't' : 'o'
         if (traveling) return 't'
         if (employeeExternal?.has(date)) return 'e'
         return 'h'
+      }).join(''),
+      travelSources: monthDates.map(date => {
+        const air = Boolean(employeeAirTravel?.has(date))
+        const expenses = Boolean(employeeExpenses?.has(date))
+        return air && expenses ? 'b' : air ? 'a' : expenses ? 'x' : '-'
       }).join(''),
     }
   })

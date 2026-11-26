@@ -10,7 +10,7 @@ type PresenceTarget = { subgroup: string; percentage: number }
 type ContractPresenceTarget = { contractType: 'Presencial' | 'HO Preponderante' | 'Home Office 100%'; minimumDays: number }
 type AreaHoliday = { hrArea: string; date: string }
 
-const importSources: ImportSource[] = ['lenel', 'it007', 'it2001', 'btravel', 'external', 'exceptions']
+const importSources: ImportSource[] = ['lenel', 'it007', 'it2001', 'btravel', 'expenses', 'external', 'sorocaba', 'exceptions']
 
 function isValidHolidayList(value: unknown): value is AreaHoliday[] {
   return Array.isArray(value) && value.every(holiday => typeof holiday?.hrArea === 'string' && holiday.hrArea.trim() && /^\d{4}-\d{2}-\d{2}$/.test(holiday.date))

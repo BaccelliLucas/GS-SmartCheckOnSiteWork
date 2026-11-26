@@ -46,7 +46,7 @@ database.exec(`
 
   -- Uma importação por fonte e mês de referência (AAAA-MM); reenviar o mesmo mês substitui a anterior
   CREATE TABLE IF NOT EXISTS source_imports (
-    source TEXT NOT NULL CHECK (source IN ('lenel', 'it007', 'it2001', 'btravel', 'external', 'exceptions')),
+    source TEXT NOT NULL CHECK (source IN ('lenel', 'it007', 'it2001', 'btravel', 'expenses', 'external', 'sorocaba', 'exceptions')),
     period TEXT NOT NULL,
     file_name TEXT NOT NULL,
     row_count INTEGER NOT NULL DEFAULT 0,
@@ -68,6 +68,7 @@ database.exec(`
     disciplinary_manager TEXT,
     manager_name TEXT,
     manager_email TEXT,
+    global_id TEXT,
     PRIMARY KEY (period, edv)
   ) WITHOUT ROWID;
 
@@ -104,7 +105,7 @@ database.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_access_days_date ON access_days(access_date, edv);
 
-  -- Arquivos guardados como vieram (bTravel e serviço externo), até as regras de cada um serem definidas
+  -- Arquivos guardados como vieram (viagens aéreas e Sorocaba), até as regras de cada um serem definidas
   CREATE TABLE IF NOT EXISTS raw_source_files (
     source TEXT NOT NULL,
     period TEXT NOT NULL,
@@ -113,7 +114,7 @@ database.exec(`
     PRIMARY KEY (source, period)
   ) WITHOUT ROWID;
 
-  -- Viagens do bTravel informadas por intervalo. Uma viagem que atravessa meses recebe um vínculo com cada mês,
+  -- Viagens aéreas informadas por intervalo. Uma viagem que atravessa meses recebe um vínculo com cada mês,
   -- permitindo mostrar e excluir cada mês separadamente no histórico de importações.
   CREATE TABLE IF NOT EXISTS btravel_trips (
     period TEXT NOT NULL,
@@ -123,7 +124,7 @@ database.exec(`
     PRIMARY KEY (period, edv, start_date, end_date)
   ) WITHOUT ROWID;
 
-  -- Serviço externo (EDV, Data, Local) por mês de referência: em dia útil conta como presença, como o bTravel
+  -- Serviço externo (EDV, Data, Local) por mês de referência: em dia útil conta como presença, como as viagens aéreas
   CREATE TABLE IF NOT EXISTS external_services (
     period TEXT NOT NULL,
     edv TEXT NOT NULL,
@@ -133,6 +134,18 @@ database.exec(`
   ) WITHOUT ROWID;
 
   CREATE INDEX IF NOT EXISTS idx_external_services_date ON external_services(service_date, edv);
+
+  -- Viagens do Expenses - bTravel por mês de referência, identificadas pelo Global ID (o arquivo não traz EDV);
+  -- o vínculo com o EDV vem do "Nº Global" do IT007 no cálculo de presença
+  CREATE TABLE IF NOT EXISTS expense_trips (
+    period TEXT NOT NULL,
+    global_id TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    PRIMARY KEY (period, global_id, start_date, end_date)
+  ) WITHOUT ROWID;
+
+  CREATE INDEX IF NOT EXISTS idx_expense_trips_dates ON expense_trips(start_date, end_date);
 
   -- EDVs que não aparecem no dashboard no mês de referência (lista de exceções)
   CREATE TABLE IF NOT EXISTS excluded_employees (
@@ -226,6 +239,35 @@ if (!btravelTripColumns.has('period')) {
   }
 }
 
+// O Expenses - bTravel passou a vincular cada despesa a todos os meses que ela toca, como as viagens aéreas.
+// Despesas importadas antes ficavam só no mês do envio: recebem os vínculos que faltam, com o nome do arquivo original.
+const expenseTripsSpreadKey = 'expense_trips_spread_by_month_v1'
+if (!database.prepare('SELECT 1 FROM app_settings WHERE setting_key = ?').get(expenseTripsSpreadKey)) {
+  const oldTrips = database.prepare('SELECT period, global_id, start_date, end_date FROM expense_trips').all() as unknown as { period: string; global_id: string; start_date: string; end_date: string }[]
+  const sourceImport = database.prepare("SELECT file_name, imported_at FROM source_imports WHERE source = 'expenses' AND period = ?")
+  database.exec('BEGIN IMMEDIATE')
+  try {
+    const insertTrip = database.prepare('INSERT OR IGNORE INTO expense_trips (period, global_id, start_date, end_date) VALUES (?, ?, ?, ?)')
+    const registerMonth = database.prepare("INSERT OR IGNORE INTO source_imports (source, period, file_name, row_count, imported_at) VALUES ('expenses', ?, ?, 0, ?)")
+    const touchedPeriods = new Set<string>()
+    for (const trip of oldTrips) {
+      const original = sourceImport.get(trip.period) as { file_name: string; imported_at: string } | undefined
+      for (const period of monthsInRange(trip.start_date, trip.end_date)) {
+        if (period === trip.period) continue
+        if (Number(insertTrip.run(period, trip.global_id, trip.start_date, trip.end_date).changes)) touchedPeriods.add(period)
+        if (original) registerMonth.run(period, original.file_name, original.imported_at)
+      }
+    }
+    const countRows = database.prepare("UPDATE source_imports SET row_count = (SELECT count(*) FROM expense_trips WHERE period = ?1) WHERE source = 'expenses' AND period = ?1 AND row_count = 0")
+    for (const period of touchedPeriods) countRows.run(period)
+    database.prepare('INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)').run(expenseTripsSpreadKey, 'true')
+    database.exec('COMMIT')
+  } catch (error) {
+    database.exec('ROLLBACK')
+    throw error
+  }
+}
+
 // Torna explícitas e configuráveis as regras por contrato que já fazem parte da política de presença
 const contractTargetsSeedKey = 'contract_presence_targets_seeded_v1'
 const contractTargetsSeeded = database.prepare('SELECT 1 FROM app_settings WHERE setting_key = ?').get(contractTargetsSeedKey)
@@ -243,14 +285,14 @@ if (!contractTargetsSeeded) {
   }
 }
 
-// Bancos criados antes das fontes bTravel, serviço externo e exceções têm a restrição antiga em source_imports
+// Bancos criados antes das fontes de viagens aéreas, Expenses - bTravel, serviço externo, Sorocaba e exceções têm a restrição antiga em source_imports
 const sourceImportsSql = (database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'source_imports'").get() as { sql: string } | undefined)?.sql ?? ''
-if (!sourceImportsSql.includes('exceptions')) {
+if (!sourceImportsSql.includes('sorocaba')) {
   database.exec('BEGIN IMMEDIATE')
   try {
     database.exec(`
       CREATE TABLE source_imports_new (
-        source TEXT NOT NULL CHECK (source IN ('lenel', 'it007', 'it2001', 'btravel', 'external', 'exceptions')),
+        source TEXT NOT NULL CHECK (source IN ('lenel', 'it007', 'it2001', 'btravel', 'expenses', 'external', 'sorocaba', 'exceptions')),
         period TEXT NOT NULL,
         file_name TEXT NOT NULL,
         row_count INTEGER NOT NULL DEFAULT 0,
@@ -367,6 +409,8 @@ if (!snapshotColumns.has('position_name')) database.exec('ALTER TABLE employee_s
 if (!snapshotColumns.has('flexible_schedule')) database.exec('ALTER TABLE employee_snapshots ADD COLUMN flexible_schedule TEXT')
 if (!snapshotColumns.has('manager_name')) database.exec('ALTER TABLE employee_snapshots ADD COLUMN manager_name TEXT')
 if (!snapshotColumns.has('manager_email')) database.exec('ALTER TABLE employee_snapshots ADD COLUMN manager_email TEXT')
+if (!snapshotColumns.has('global_id')) database.exec('ALTER TABLE employee_snapshots ADD COLUMN global_id TEXT')
+database.exec('CREATE INDEX IF NOT EXISTS idx_employee_snapshots_global_id ON employee_snapshots(global_id)')
 
 // Migra a importação única antiga (tabelas imports, employees e it2001_records) para o modelo mensal
 const legacyImportsTable = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'imports'").get()

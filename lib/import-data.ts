@@ -1,7 +1,7 @@
 import { database, markDataChanged } from '@/lib/database'
 import { CsvTable, findColumn, normalizeHeader, requireColumns, rowValue } from '@/lib/csv'
 
-export type ImportSource = 'lenel' | 'it007' | 'it2001' | 'btravel' | 'external' | 'exceptions'
+export type ImportSource = 'lenel' | 'it007' | 'it2001' | 'btravel' | 'expenses' | 'external' | 'sorocaba' | 'exceptions'
 export type SourceFile = { source: ImportSource; fileName: string; table: CsvTable }
 export type ReferencePeriod = { year: number; month: number }
 
@@ -48,6 +48,11 @@ function firstAvailableValue(row: string[], headers: string[], columns: string[]
   return ''
 }
 
+// Global ID (Bosch) sem espaços e em maiúsculas, para casar o "Nº Global" do IT007 com o "Owner Unique ID" do Expenses
+export function normalizeGlobalId(value: string) {
+  return value.trim().toUpperCase().replace(/^0+(?=\w)/, '')
+}
+
 function nonEmptyLastValue(row: string[], headers: string[], column: string) {
   return rowValue(row, headers, column, 'last') || rowValue(row, headers, column, 'first')
 }
@@ -65,11 +70,13 @@ const requiredColumns: Record<ImportSource, string[]> = {
   it007: ['Nº pess.', 'Nome do empregado ou candidato', 'Subgrupo empregados', 'Área de recursos humanos'],
   it2001: ['Nº pess.', 'Unidade organizacional'],
   btravel: [],
+  expenses: ['Owner Unique ID', 'Item Type Name', 'UDA Trip Start Date (StartDate) Date', 'UDA Trip End Date (EndDate) Date'],
   external: ['EDV', 'Data'],
+  sorocaba: [],
   exceptions: [],
 }
 
-const sourceNames: Record<ImportSource, string> = { lenel: 'Lenel', it007: 'IT007', it2001: 'IT2001', btravel: 'bTravel',external: 'BIS - ITV', exceptions: 'Exceções' }
+const sourceNames: Record<ImportSource, string> = { lenel: 'Lenel', it007: 'IT007', it2001: 'IT2001', btravel: 'Viagens aéreas', expenses: 'Expenses - bTravel', external: 'BIS - ITV', sorocaba: 'Sorocaba', exceptions: 'Exceções' }
 
 // Exportações em formato de relatório trazem linhas de título antes do cabeçalho: procura a linha com as colunas obrigatórias
 function withHeaderRow(table: CsvTable, columns: string[]): CsvTable {
@@ -133,8 +140,8 @@ function importIt007(table: CsvTable, period: ReferencePeriod) {
   database.prepare('DELETE FROM employee_snapshots WHERE period = ?').run(periodKey)
   const insertEmployee = database.prepare(`
     INSERT OR REPLACE INTO employee_snapshots (
-      period, edv, full_name, subgroup, hr_area_name, division, position_name, flexible_schedule, predominant_home_office, disciplinary_manager, manager_name, manager_email
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      period, edv, full_name, subgroup, hr_area_name, division, position_name, flexible_schedule, predominant_home_office, disciplinary_manager, manager_name, manager_email, global_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   let rows = 0
   for (const row of table.rows) {
@@ -154,6 +161,7 @@ function importIt007(table: CsvTable, period: ReferencePeriod) {
       rowValue(row, table.headers, 'Gestor Disciplinar'),
       [firstAvailableValue(row, table.headers, ['Disc. Mng. FirstName', 'Disc. Mng. First Name']), rowValue(row, table.headers, 'Disc. Mng. LastName')].filter(Boolean).join(' '),
       rowValue(row, table.headers, 'Disc. Manager Email'),
+      normalizeGlobalId(firstAvailableValue(row, table.headers, ['Nº Global', 'N° Global', 'No Global', 'Global ID'])),
     )
   }
   return { rows, ignoredRows: 0 }
@@ -189,7 +197,7 @@ function importIt2001(table: CsvTable, period: ReferencePeriod) {
   return { rows, ignoredRows: 0 }
 }
 
-// bTravel: o arquivo é guardado como veio e as viagens são montadas no cálculo de presença
+// Arquivos guardados como vieram: viagens aéreas fora do layout por intervalo e Sorocaba (regras a definir)
 function storeRawFile(source: ImportSource) {
   return (table: CsvTable, period: ReferencePeriod) => {
     const rows = table.rows.filter(row => row.some(Boolean))
@@ -221,7 +229,7 @@ function withBtravelHeaders(table: CsvTable): CsvTable {
 }
 
 // O arquivo anual pode conter pessoas fora do universo do Smart Check. Considera conhecido o EDV que já
-// apareceu em ao menos uma das bases corporativas importadas; essas fontes são processadas antes do bTravel
+// apareceu em ao menos uma das bases corporativas importadas; essas fontes são processadas antes das viagens aéreas
 // quando fazem parte do mesmo envio.
 const knownEdv = database.prepare(`
   SELECT 1
@@ -243,7 +251,7 @@ function tripPeriods(startDate: string, endDate: string) {
   return periods
 }
 
-// bTravel por intervalo (EDV ou Matrícula; Data Embarque; Data Retorno): cada linha é uma viagem completa.
+// Viagens aéreas por intervalo (EDV ou Matrícula; Data Embarque; Data Retorno): cada linha é uma viagem completa.
 // O arquivo pode reunir o ano inteiro; cada mês tocado recebe seu próprio vínculo para histórico e exclusão.
 function importBtravelTrips(table: CsvTable, edvColumn: string) {
   const tripsByPeriod = new Map<string, Map<string, { edv: string; start: string; end: string }>>()
@@ -265,7 +273,7 @@ function importBtravelTrips(table: CsvTable, edvColumn: string) {
     }
     rows += 1
   }
-  if (rows === 0) throw new Error('bTravel: nenhuma linha com EDV conhecido e data de embarque válida.')
+  if (rows === 0) throw new Error('Viagens aéreas: nenhuma linha com EDV conhecido e data de embarque válida.')
   const insertTrip = database.prepare('INSERT INTO btravel_trips (period, edv, start_date, end_date) VALUES (?, ?, ?, ?)')
   for (const [period, trips] of tripsByPeriod) {
     database.prepare("DELETE FROM raw_source_files WHERE source = 'btravel' AND period = ?").run(period)
@@ -284,6 +292,77 @@ function importBtravel(table: CsvTable, period: ReferencePeriod) {
   if (edvColumn && btravelTripDateColumns.every(column => findColumn(table.headers, column) >= 0)) return importBtravelTrips(table, edvColumn)
   database.prepare('DELETE FROM btravel_trips WHERE period = ?').run(formatPeriod(period))
   return storeRawFile('btravel')(table, period)
+}
+
+// Lançamentos do Expenses - bTravel que não indicam a pessoa trabalhando fora (coluna Item Type Name)
+const ignoredExpenseItemTypes = new Set([
+  'Airfare', 'Airfare - Others', 'AuthorityFees', 'Business Meal - Internal Representation', 'Conference / Seminar / Certificate',
+  'Copies / Printing', 'Credit Card Annual Fee', 'Currency Exchange Fee', 'Disputed Charges', 'Employee Recognition / Gifts',
+  'Entertainment - External Representation', 'Expense Payback', 'Gifts - External', 'Ground Transportation - Other', 'Itemization',
+  'Licenses', 'MaterialAdHoc', 'MaterialIBUY', 'MembershipFeesContribution', 'MembershipForConferenceSeminarParticipation',
+  'Miscellaneous / Other', 'Non Travel - Other', 'Personal Expense - Non-reimbursable', 'Phone Fixed Amount', 'Postage / Courier',
+  'Professional Literature', 'ServiceAdHoc', 'ServiceIBUY', 'Travel Agency Fee', 'Visa Fee',
+].map(normalizeHeader))
+
+const expenseStartColumn = 'UDA Trip Start Date (StartDate) Date'
+const expenseEndColumn = 'UDA Trip End Date (EndDate) Date'
+
+// Datas como 05/10/2025 são ambíguas: o arquivo é lido como dia/mês, salvo se alguma data só fizer sentido como mês/dia
+function expenseDateOrder(table: CsvTable) {
+  for (const row of table.rows) {
+    for (const column of [expenseStartColumn, expenseEndColumn]) {
+      const match = rowValue(row, table.headers, column).match(/^(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}/)
+      if (match && Number(match[1]) > 12) return 'day-first'
+      if (match && Number(match[2]) > 12) return 'month-first'
+    }
+  }
+  return 'day-first'
+}
+
+function parseExpenseDate(value: string, order: 'day-first' | 'month-first') {
+  const trimmed = value.trim()
+  const isoMatch = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/)
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`
+  const match = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?!\d)/)
+  if (!match) return ''
+  const [day, month] = order === 'day-first' ? [match[1], match[2]] : [match[2], match[1]]
+  if (Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > 31) return ''
+  return `${match[3].length === 2 ? `20${match[3]}` : match[3]}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+}
+
+// Expenses - bTravel: cada linha com Global ID, início e fim da viagem preenchidos e tipo de despesa válido é uma viagem.
+// Como nas viagens aéreas, o arquivo pode reunir o ano inteiro; cada mês tocado recebe seu próprio vínculo para histórico e exclusão.
+function importExpenses(table: CsvTable) {
+  const order = expenseDateOrder(table)
+  const tripsByPeriod = new Map<string, Map<string, { globalId: string; start: string; end: string }>>()
+  let rows = 0
+  let ignoredRows = 0
+  for (const row of table.rows) {
+    const globalId = normalizeGlobalId(rowValue(row, table.headers, 'Owner Unique ID'))
+    const start = parseExpenseDate(rowValue(row, table.headers, expenseStartColumn), order)
+    const end = parseExpenseDate(rowValue(row, table.headers, expenseEndColumn), order)
+    if (!globalId || !start || !end || ignoredExpenseItemTypes.has(normalizeHeader(rowValue(row, table.headers, 'Item Type Name')))) {
+      ignoredRows += 1
+      continue
+    }
+    const normalizedEnd = end < start ? start : end
+    for (const period of tripPeriods(start, normalizedEnd)) {
+      if (!tripsByPeriod.has(period)) tripsByPeriod.set(period, new Map())
+      tripsByPeriod.get(period)!.set(`${globalId}|${start}|${normalizedEnd}`, { globalId, start, end: normalizedEnd })
+    }
+    rows += 1
+  }
+  if (rows === 0) throw new Error('Expenses - bTravel: nenhuma linha com Global ID, datas de viagem e tipo de despesa válidos.')
+  const insertTrip = database.prepare('INSERT INTO expense_trips (period, global_id, start_date, end_date) VALUES (?, ?, ?, ?)')
+  for (const [period, trips] of tripsByPeriod) {
+    database.prepare('DELETE FROM expense_trips WHERE period = ?').run(period)
+    for (const trip of trips.values()) insertTrip.run(period, trip.globalId, trip.start, trip.end)
+  }
+  return {
+    rows,
+    ignoredRows,
+    importPeriods: [...tripsByPeriod].sort(([left], [right]) => left.localeCompare(right)).map(([period, trips]) => ({ period, rows: trips.size })),
+  }
 }
 
 // Serviço externo: uma linha por EDV e dia (colunas EDV, Data e Local); linhas sem EDV ou com data inválida são ignoradas
@@ -353,7 +432,9 @@ const importers: Record<ImportSource, (table: CsvTable, period: ReferencePeriod)
   it007: importIt007,
   it2001: importIt2001,
   btravel: importBtravel,
+  expenses: importExpenses,
   external: importExternal,
+  sorocaba: storeRawFile('sorocaba'),
   exceptions: importExceptions,
 }
 
@@ -406,6 +487,8 @@ export function removeSourceImport(source: ImportSource, periodKey: string) {
     it007: [['DELETE FROM employee_snapshots WHERE period = ?', periodKey]],
     it2001: [['DELETE FROM absence_records WHERE period = ?', periodKey], ['DELETE FROM employee_units WHERE period = ?', periodKey]],
     btravel: [['DELETE FROM raw_source_files WHERE source = ? AND period = ?', 'btravel', periodKey], ['DELETE FROM btravel_trips WHERE period = ?', periodKey]],
+    expenses: [['DELETE FROM expense_trips WHERE period = ?', periodKey]],
+    sorocaba: [['DELETE FROM raw_source_files WHERE source = ? AND period = ?', 'sorocaba', periodKey]],
     external: [['DELETE FROM external_services WHERE period = ?', periodKey]],
     exceptions: [['DELETE FROM excluded_employees WHERE period = ?', periodKey]],
   }
@@ -432,11 +515,15 @@ export function exportSourceImport(source: ImportSource, periodKey: string): Csv
   const firstDay = `${periodKey}-01`
   const lastDay = `${periodKey}-${String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, '0')}`
   const query = (sql: string, ...parameters: string[]) => (database.prepare(sql).all(...parameters) as unknown as Record<string, unknown>[]).map(row => Object.values(row).map(value => value == null ? '' : String(value)))
+  const rawFile = (source: ImportSource): CsvTable => {
+    const file = database.prepare('SELECT headers, rows FROM raw_source_files WHERE source = ? AND period = ?').get(source, periodKey) as { headers: string; rows: string } | undefined
+    return file ? { headers: JSON.parse(file.headers), rows: JSON.parse(file.rows) } : { headers: [], rows: [] }
+  }
   const tables: Record<ImportSource, () => CsvTable> = {
     lenel: () => ({ headers: ['Nº pess.', 'Data'], rows: query('SELECT edv, access_date FROM access_days WHERE access_date BETWEEN ? AND ? ORDER BY access_date, edv', firstDay, lastDay) }),
     it007: () => ({
-      headers: ['Nº pess.', 'Nome do empregado ou candidato', 'Subgrupo empregados', 'Área de recursos humanos', 'Divisão', 'Posição', 'Home Office Preponderante', 'Gestor Disciplinar', 'Nome do gestor', 'Disc. Manager Email'],
-      rows: query('SELECT edv, full_name, subgroup, hr_area_name, division, position_name, flexible_schedule, predominant_home_office, disciplinary_manager, manager_name, manager_email FROM employee_snapshots WHERE period = ? ORDER BY edv', periodKey),
+      headers: ['Nº pess.', 'Nome do empregado ou candidato', 'Subgrupo empregados', 'Área de recursos humanos', 'Divisão', 'Posição', 'Jornada Flexível', 'Home Office Preponderante', 'Gestor Disciplinar', 'Nome do gestor', 'Disc. Manager Email', 'Nº Global'],
+      rows: query('SELECT edv, full_name, subgroup, hr_area_name, division, position_name, flexible_schedule, predominant_home_office, disciplinary_manager, manager_name, manager_email, global_id FROM employee_snapshots WHERE period = ? ORDER BY edv', periodKey),
     }),
     // Colaboradores sem ausência aparecem só com a unidade organizacional
     it2001: () => ({
@@ -455,6 +542,8 @@ export function exportSourceImport(source: ImportSource, periodKey: string): Csv
       // Mês registrado por arquivo de intervalos: somente os vínculos preservados para esse mês
       return { headers: btravelBaseColumns, rows: query('SELECT edv, start_date, end_date FROM btravel_trips WHERE period = ? ORDER BY start_date, edv', periodKey) }
     },
+    expenses: () => ({ headers: ['Owner Unique ID', 'Início da viagem', 'Fim da viagem'], rows: query('SELECT global_id, start_date, end_date FROM expense_trips WHERE period = ? ORDER BY start_date, global_id', periodKey) }),
+    sorocaba: () => rawFile('sorocaba'),
     external: () => ({ headers: ['EDV', 'Data', 'Local'], rows: query('SELECT edv, service_date, location FROM external_services WHERE period = ? ORDER BY service_date, edv', periodKey) }),
     exceptions: () => ({ headers: ['EDV', 'Nome', 'HRBP', 'Justificativa'], rows: query('SELECT edv, full_name, hrbp, justification FROM excluded_employees WHERE period = ? ORDER BY edv', periodKey) }),
   }

@@ -13,7 +13,7 @@ function normalize(value: string) {
 
 const formatDate = (date: string) => date.split('-').reverse().join('/')
 
-// Serviços externos do mês (arquivo com EDV, Data e Local): em dia útil contam como presença, como o bTravel
+// Serviços externos do mês (arquivo com EDV, Data e Local): em dia útil contam como presença, como as viagens aéreas
 export function ExternalSection({ period: referencePeriod, refreshKey }: { period: string; refreshKey: number }) {
   // Começa no mês de referência da página e acompanha quando ele muda, mas pode ser trocado só aqui na tabela
   const [period, setPeriod] = useState(referencePeriod)

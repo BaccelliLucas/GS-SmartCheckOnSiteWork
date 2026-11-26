@@ -26,7 +26,7 @@ import { AccessSection } from './access-section'
 import { ExclusionsSection } from './exclusions-section'
 import { ExternalSection } from './external-section'
 
-type UploadKey = 'lenel' | 'it007' | 'it2001' | 'btravel' | 'external' | 'exceptions'
+type UploadKey = 'lenel' | 'it007' | 'it2001' | 'btravel' | 'expenses' | 'external' | 'sorocaba' | 'exceptions'
 type PresenceTarget = { id: number; subgroup: string; percentage: number }
 type TargetGroup = { percentage: number; targets: PresenceTarget[] }
 type ContractType = 'Presencial' | 'HO Preponderante' | 'Home Office 100%'
@@ -64,13 +64,24 @@ function previousMonth() {
 const boschLogoUrl = 'https://inside-docupedia.bosch.com/confluence/download/attachments/6951382648/Bosch_symbol_logo_black_red.png?version=1&modificationDate=1773863609000&api=v2'
 const boschSupergraphicUrl = 'https://inside-docupedia.bosch.com/confluence/download/attachments/6951382648/supergraphic.jpg?version=1&modificationDate=1773863610000&api=v2'
 
-const uploadDefinitions: { key: UploadKey; name: string; description: string; accent: string }[] = [
-  { key: 'lenel', name: 'Lenel', description: 'Registros de acesso e entradas de catraca', accent: '#1475bd' },
-  { key: 'it007', name: 'IT007', description: 'Base organizacional e dados dos colaboradores', accent: '#269a7d' },
-  { key: 'it2001', name: 'IT2001', description: 'Informações de ausências', accent: '#b16d19' },
-  { key: 'btravel', name: 'bTravel', description: 'Viagens mensais ou arquivo anual por embarque e retorno', accent: '#6a4fb3' },  { key: 'external', name: 'BIS - ITV', description: 'Registro de acesso e entradas em Itupeva', accent: '#0f8a9d' },
-  { key: 'exceptions', name: 'Exceções', description: 'EDVs que não devem aparecer no dashboard', accent: '#c64550' },
+// Cada linha agrupa as fontes de um tipo: acessos, bases de RH e viagens/exceções
+const uploadRows: { key: UploadKey; name: string; description: string; accent: string }[][] = [
+  [
+    { key: 'lenel', name: 'Lenel', description: 'Registros de acesso e entradas de catraca', accent: '#1475bd' },
+    { key: 'external', name: 'BIS - ITV', description: 'Registro de acesso e entradas em Itupeva', accent: '#0f8a9d' },
+    { key: 'sorocaba', name: 'Sorocaba', description: 'Registro de acesso e entradas em Sorocaba', accent: '#3f7fb0' },
+  ],
+  [
+    { key: 'it007', name: 'IT007', description: 'Base organizacional e dados dos colaboradores', accent: '#269a7d' },
+    { key: 'it2001', name: 'IT2001', description: 'Informações de ausências', accent: '#b16d19' },
+  ],
+  [
+    { key: 'btravel', name: 'Viagens aéreas', description: 'Viagens mensais ou arquivo anual por embarque e retorno', accent: '#6a4fb3' },
+    { key: 'expenses', name: 'Expenses - bTravel', description: 'Despesas mensais ou arquivo anual por início e fim da viagem', accent: '#8a5a9e' },
+    { key: 'exceptions', name: 'Exceções', description: 'EDVs que não devem aparecer no dashboard', accent: '#c64550' },
+  ],
 ]
+const uploadDefinitions = uploadRows.flat()
 
 const noFiles = Object.fromEntries(uploadDefinitions.map(upload => [upload.key, null])) as Record<UploadKey, File | null>
 
@@ -348,7 +359,8 @@ export default function ManagementPage() {
       setError('Selecione ao menos um arquivo.')
       return
     }
-    const replaced = selectedUploads.filter(upload => existingImports.has(upload.key))
+    // O Expenses - bTravel vai para os meses das viagens, não para o mês de referência
+    const replaced = selectedUploads.filter(upload => upload.key !== 'expenses' && existingImports.has(upload.key))
     if (replaced.length > 0 && !window.confirm(`Já existe ${replaced.map(upload => upload.name).join(', ')} importado para ${formatPeriodLabel(referencePeriodKey)}. Deseja substituir?`)) return
 
     setSaving(true)
@@ -363,11 +375,17 @@ export default function ManagementPage() {
       if (!response.ok) throw new Error(result.error || 'Não foi possível importar os arquivos.')
       const ignoredLenelRows = result.results?.lenel?.ignoredRows ?? 0
       const ignoredBtravelRows = result.results?.btravel?.ignoredRows ?? 0
+      const ignoredExpenseRows = result.results?.expenses?.ignoredRows ?? 0
       const btravelPeriods = result.results?.btravel?.periods ?? []
-      const destination = btravelPeriods.length
-        ? ` O bTravel foi registrado em ${btravelPeriods.map(formatPeriodLabel).join(', ')}.`
-        : ` para ${formatPeriodLabel(referencePeriodKey)}.`
-      setSavedMessage(`${selectedUploads.map(upload => upload.name).join(', ')} ${selectedUploads.length === 1 ? 'importado' : 'importados'}.${destination}${ignoredLenelRows ? ` ${ignoredLenelRows.toLocaleString('pt-BR')} linhas do Lenel de outros meses foram ignoradas.` : ''}${ignoredBtravelRows ? ` ${ignoredBtravelRows.toLocaleString('pt-BR')} linhas do bTravel com EDV desconhecido ou dados inválidos foram ignoradas.` : ''}`)
+      const expensePeriods = result.results?.expenses?.periods ?? []
+      // Viagens aéreas por intervalo e Expenses - bTravel vão para os meses que as viagens tocam; o resto fica no mês de referência
+      const monthlyUploads = selectedUploads.filter(upload => !result.results?.[upload.key]?.periods?.length)
+      const destination = [
+        monthlyUploads.length ?` para ${formatPeriodLabel(referencePeriodKey)}.` : '.',
+        btravelPeriods.length ? ` As viagens aéreas foram registradas em ${btravelPeriods.map(formatPeriodLabel).join(', ')}.` : '',
+        expensePeriods.length ? ` As despesas do Expenses - bTravel foram registradas em ${expensePeriods.map(formatPeriodLabel).join(', ')}.` : '',
+      ].join('')
+      setSavedMessage(`${selectedUploads.map(upload => upload.name).join(', ')} ${selectedUploads.length === 1 ? 'importado' : 'importados'}${destination}${ignoredLenelRows ? ` ${ignoredLenelRows.toLocaleString('pt-BR')} linhas do Lenel de outros meses foram ignoradas.` : ''}${ignoredBtravelRows ? ` ${ignoredBtravelRows.toLocaleString('pt-BR')} linhas de viagens aéreas com EDV desconhecido ou dados inválidos foram ignoradas.` : ''}${ignoredExpenseRows ? ` ${ignoredExpenseRows.toLocaleString('pt-BR')} linhas do Expenses - bTravel sem datas de viagem ou com tipo de despesa desconsiderado foram ignoradas.` : ''}`)
       setSaved(true)
       setFiles(noFiles)
       setFileInputsKey(current => current + 1)
@@ -435,8 +453,8 @@ export default function ManagementPage() {
                 </select>
               </div>
             </div>
-            <div key={fileInputsKey} className="grid gap-4 p-6 md:grid-cols-3">
-              {uploadDefinitions.map(upload => {
+            <div key={fileInputsKey} className="space-y-4 p-6">
+              {uploadRows.map((row, rowIndex) => <div key={rowIndex} className="grid gap-4 md:grid-cols-3">{row.map(upload => {
                 const file = files[upload.key]
                 const existing = existingImports.get(upload.key)
                 return <label key={upload.key} className="group relative flex min-h-52 cursor-pointer flex-col overflow-hidden rounded-xl border border-[#d9e5ed] bg-[#fbfdfe] transition hover:-translate-y-0.5 hover:border-[#aecddd] hover:bg-white hover:shadow-[0_10px_24px_rgba(23,67,96,0.09)]">
@@ -447,14 +465,16 @@ export default function ManagementPage() {
                     <strong className="text-base font-semibold text-[#183b56]">{upload.name}</strong>
                     <span className="mt-1.5 min-h-9 text-xs leading-[18px] text-slate-500">{upload.description}</span>
                     {file ? <span className="mt-4 flex max-w-full items-center gap-2 rounded-lg bg-[#eaf6f1] px-3 py-2 text-left text-[11px] font-semibold text-[#21775f]"><CheckCircle2 className="size-4 shrink-0" /><span className="truncate">{file.name}</span><span className="shrink-0 font-normal text-[#5d8577]">{formatFileSize(file.size)}</span></span> : <span className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[#cbdde8] bg-white px-3 py-2 text-xs font-semibold text-[#1269a8]"><UploadCloud className="size-4" /> Selecionar arquivo</span>}
-                    {file && existing && <span className="mt-2 text-[11px] font-semibold text-[#b66326]">Este arquivo substitui o {upload.name} de {formatPeriodLabel(referencePeriodKey)}</span>}
+                    {file && upload.key === 'expenses'
+                      ? <span className="mt-2 text-[11px] font-semibold text-[#b66326]">Cada despesa vai para os meses da viagem; os meses presentes no arquivo são substituídos</span>
+                      : file && existing && <span className="mt-2 text-[11px] font-semibold text-[#b66326]">Este arquivo substitui o {upload.name} de {formatPeriodLabel(referencePeriodKey)}</span>}
                   </span>
                 </label>
-              })}
+              })}</div>)}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#e2ebf1] bg-[#f8fbfd] px-6 py-4">
               <div>{error ? <p className="text-sm font-semibold text-[#c84d55]">{error}</p> : saved ? <p className="flex items-center gap-2 text-sm font-semibold text-[#21775f]"><CheckCircle2 className="size-5" /> {savedMessage}</p> : <p className="text-xs text-slate-500">Formatos aceitos: XLSX, XLS, CSV e TXT. O mês é identificado pelo nome do arquivo quando possível.</p>}</div>
-              <button type="submit" disabled={saving || selectedFiles === 0} className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#116da9] px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0c5d92] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1475bd]/30 disabled:cursor-not-allowed disabled:opacity-60"><Save className="size-4" /> {saving ? 'Importando...' : `Importar para ${formatPeriodLabel(referencePeriodKey)}`}</button>
+              <button type="submit" disabled={saving || selectedFiles === 0} className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#116da9] px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0c5d92] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1475bd]/30 disabled:cursor-not-allowed disabled:opacity-60"><Save className="size-4" /> {saving ? 'Importando...' : uploadDefinitions.every(upload => !files[upload.key] || upload.key === 'expenses') ? 'Importar para os meses do arquivo' : `Importar para ${formatPeriodLabel(referencePeriodKey)}`}</button>
             </div>
             <div className="border-t border-[#e2ebf1] px-6 py-5">
               <h3 className="mb-3 text-sm font-semibold text-[#183b56]">Histórico de importações</h3>

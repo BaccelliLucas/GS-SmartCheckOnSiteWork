@@ -29,6 +29,8 @@ type EmployeeRow = {
   withinTarget: boolean | null
   // Um caractere por dia do mês: o = escritório, h = casa, a = ausência (IT2001), f = feriado, w = fim de semana
   calendar: string
+  // Origem da viagem por dia: a = viagens aéreas, x = Expenses - bTravel, b = ambos, - = sem viagem
+  travelSources?: string
 }
 type DashboardData = {
   hasData: boolean
@@ -388,21 +390,23 @@ function PresenceBar({ percentage }: { percentage: number }) {
   </div>
 }
 
+const travelSourceLabels: Record<string, string> = { a: 'Viagens aéreas', x: 'Expenses - bTravel', b: 'Viagens aéreas e Expenses - bTravel' }
+
 const calendarDayStyles: Record<string, { label: string; className: string }> = {
   o: { label: 'No escritório', className: 'bg-[#1475bd] text-white' },
   h: { label: 'Home office', className: 'bg-[#e3e9ee] text-[#4f6474]' },
   a: { label: 'Ausência (IT2001)', className: 'bg-[#fbdcde] text-[#b42330]' },
   f: { label: 'Feriado', className: 'bg-[#fbdcde] text-[#b42330]' },
   w: { label: 'Fim de semana', className: 'bg-[#fbdcde] text-[#b42330]' },
-  // Viagem bTravel: em dia útil conta como presença; em fim de semana, feriado ou ausência só é sinalizada pela borda
-  t: { label: 'Viagem bTravel', className: 'bg-[#7c5cc4] text-white' },
+  // Viagem (viagens aéreas e/ou Expenses - bTravel): em dia útil conta como presença; em fim de semana, feriado ou ausência só é sinalizada pela borda
+  t: { label: 'Viagem/bTravel', className: 'bg-[#7c5cc4] text-white' },
   // Serviço externo em dia útil: conta como presença
   e: { label: 'BIS - ITV', className: 'bg-[#0f8a9d] text-white' },
   E: { label: 'BIS - ITV (ausência IT2001)', className: 'bg-[#0f8a9d] text-[#ffd0d6] font-bold ring-[3px] ring-inset ring-[#f2606d]' },
-  W: { label: 'Viagem bTravel (fim de semana)', className: 'bg-[#fbdcde] text-[#6a4fb3] ring-2 ring-inset ring-[#7c5cc4]' },
-  F: { label: 'Viagem bTravel (feriado)', className: 'bg-[#fbdcde] text-[#6a4fb3] ring-2 ring-inset ring-[#7c5cc4]' },
+  W: { label: 'Viagem/bTravel (fim de semana)', className: 'bg-[#fbdcde] text-[#6a4fb3] ring-2 ring-inset ring-[#7c5cc4]' },
+  F: { label: 'Viagem/bTravel (feriado)', className: 'bg-[#fbdcde] text-[#6a4fb3] ring-2 ring-inset ring-[#7c5cc4]' },
   // Viagem em dia de ausência: roxo com borda e número rosa (como a ausência com entrada no escritório)
-  A: { label: 'Viagem bTravel (ausência IT2001)', className: 'bg-[#7c5cc4] text-[#ffd0d6] font-bold ring-[3px] ring-inset ring-[#f2606d]' },
+  A: { label: 'Viagem/bTravel (ausência IT2001)', className: 'bg-[#7c5cc4] text-[#ffd0d6] font-bold ring-[3px] ring-inset ring-[#f2606d]' },
   // Ausência no IT2001 em dia com entrada no escritório: conta como presença
   B: { label: 'No escritório (ausência IT2001)', className: 'bg-[#1475bd] text-[#ffd0d6] font-bold ring-[3px] ring-inset ring-[#f2606d]' },
 }
@@ -432,14 +436,15 @@ function EmployeeCalendar({ employee, period, onClose }: { employee: EmployeeRow
         <div className="grid grid-cols-7 gap-1 text-center">
           {['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((day, index) => <span key={index} className="py-1 text-[10px] font-bold text-slate-400">{day}</span>)}
           {Array.from({ length: leadingDays }, (_, index) => <span key={`empty-${index}`} />)}
-          {days.map((code, index) => <span key={index} title={`${String(index + 1).padStart(2, '0')}/${String(period.month).padStart(2, '0')}: ${calendarDayStyles[code]?.label ?? ''}`} className={`grid aspect-square place-items-center rounded-lg text-sm font-semibold tabular-nums ${calendarDayStyles[code]?.className ?? ''}`}>{index + 1}</span>)}
+          {days.map((code, index) => <span key={index} title={`${String(index + 1).padStart(2, '0')}/${String(period.month).padStart(2, '0')}: ${calendarDayStyles[code]?.label ?? ''}${travelSourceLabels[employee.travelSources?.[index] ?? ''] ? `
+Encontrado em: ${travelSourceLabels[employee.travelSources![index]]}` : ''}`} className={`grid aspect-square place-items-center rounded-lg text-sm font-semibold tabular-nums ${calendarDayStyles[code]?.className ?? ''}`}>{index + 1}</span>)}
         </div>
         <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-[#425d70]">
           <span className="flex items-center gap-2"><span className="size-3 rounded bg-[#1475bd]" />No escritório: <strong className="tabular-nums">{count('o') + count('B')}</strong></span>
           <span className="flex items-center gap-2"><span className="size-3 rounded bg-[#e3e9ee]" />Home Office: <strong className="tabular-nums">{count('h')}</strong></span>
           <span className="flex items-center gap-2"><span className="size-3 rounded bg-[#fbdcde]" />Ausência: <strong className="tabular-nums">{count('a') + count('A') + count('B') + count('E')}</strong></span>
           <span className="flex items-center gap-2"><span className="size-3 rounded bg-[#fbdcde]" />Feriado: <strong className="tabular-nums">{count('f') + count('F')}</strong></span>
-          <span className="flex items-center gap-2" title="Dias úteis em viagem, inclusive os que também têm entrada no escritório"><span className="size-3 rounded bg-[#7c5cc4]" />Viagem bTravel: <strong className="tabular-nums">{count('t')}</strong></span>
+          <span className="flex items-center gap-2" title="Dias úteis em viagem, inclusive os que também têm entrada no escritório"><span className="size-3 rounded bg-[#7c5cc4]" />Viagem/bTravel: <strong className="tabular-nums">{count('t')}</strong></span>
           <span className="flex items-center gap-2" title="Dias úteis com registro no BIS - ITV, sem entrada no escritório nem viagem, inclusive com ausência no IT2001"><span className="size-3 rounded bg-[#0f8a9d]" />BIS - ITV: <strong className="tabular-nums">{count('e') + count('E')}</strong></span>
           <span className="flex items-center gap-2" title="Viagem em fim de semana ou feriado: não conta como presença"><span className="size-3 rounded bg-[#fbdcde] ring-2 ring-inset ring-[#7c5cc4]" />Viagem em dia não útil: <strong className="tabular-nums">{count('W') + count('F')}</strong></span>
           <span className="flex items-center gap-2" title="Viagem em dia com ausência no IT2001: não conta como presença"><span className="size-3 rounded bg-[#7c5cc4] ring-2 ring-inset ring-[#f2606d]" />Viagem com ausência: <strong className="tabular-nums">{count('A')}</strong></span>

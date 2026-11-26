@@ -4,7 +4,7 @@ import { exportSourceImport, ImportSource } from '@/lib/import-data'
 
 export const runtime = 'nodejs'
 
-const importSources: ImportSource[] = ['lenel', 'it007', 'it2001', 'btravel', 'external', 'exceptions']
+const importSources: ImportSource[] = ['lenel', 'it007', 'it2001', 'btravel', 'expenses', 'external', 'sorocaba', 'exceptions']
 
 // Baixa os dados de um arquivo do histórico (fonte + mês) como XLSX
 export async function GET(request: Request) {
